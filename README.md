@@ -1,4 +1,4 @@
-# 充电控制 (charge_limit) v2.3 —— 澎湃充控风格
+# 充电控制 (charge_limit) v2.4 —— 澎湃充控风格
 
 适用于天玑 8100（MT6895 / REDMI K50，Android 17，KernelSU）的充电控制模块，替代原本只能锁 80% 的“自动旁路供电”。
 控制界面参考 澎湃充控 HyperPower 1.2.0（状态 / 控制 / 日志 / 更多 四个页面，Miuix 风格）。

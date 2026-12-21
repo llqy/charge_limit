@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ============================================================
-# 充电上限控制 v2.3 —— KernelSU WebUI 后端
+# 充电上限控制 v2.4 —— KernelSU WebUI 后端
 #   sh webui.sh status          (单行 KV)
 #   sh webui.sh set KEY VALUE
 #   sh webui.sh log             (最近 120 行运行日志，| 分隔)
@@ -116,8 +116,10 @@ case "$1" in
     NODECUR=$(cat "$CCC" 2>/dev/null | tr -d ' \r\n')
     CMDV=$(cat "$CMD" 2>/dev/null | tr -d '\r\n')
     PLUG=0
-    [ "$(cat "$USB/online" 2>/dev/null | tr -d ' \r\n')" = "1" ] && PLUG=1
-    [ "$PLUG" = "0" ] && [ "$(cat "$USB/present" 2>/dev/null | tr -d ' \r\n')" = "1" ] && PLUG=1
+    # 仅看 online（usb/ac/wireless），不看 usb/present —— 本机实测拔线后 usb/present 仍为 1
+    for _p in usb ac wireless; do
+      [ "$(cat "/sys/class/power_supply/$_p/online" 2>/dev/null | tr -d ' \r\n')" = "1" ] && PLUG=1
+    done
     STOPPED=0
     [ "$CMDV" = "0 1" ] && STOPPED=1
     DAEMON=0

@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ============================================================
-# 充电上限控制 · 充电功率/温度控制守护进程  v2.3  (MT6895 / REDMI K50)
+# 充电上限控制 · 充电功率/温度控制守护进程  v2.4  (MT6895 / REDMI K50)
 #
 # 两个执行器（均已在本机实测验证）：
 #   A. 充电开关: /proc/mtk_battery_cmd/current_cmd   "0 1"=停充(USB直供) "0 0"=恢复
@@ -184,8 +184,10 @@ read_volt() {
   case "$v" in ''|*[!0-9]*) echo -1 ;; *) echo "$v" ;; esac
 }
 is_plugged() {
-  [ "$(cat "$USB/online" 2>/dev/null | tr -d ' \t\r\n')" = "1" ] && return 0
-  [ "$(cat "$USB/present" 2>/dev/null | tr -d ' \t\r\n')" = "1" ] && return 0
+  # 仅看 online（usb/ac/wireless），不看 usb/present —— 本机实测拔线后 usb/present 仍为 1
+  for _p in usb ac wireless; do
+    [ "$(cat "/sys/class/power_supply/$_p/online" 2>/dev/null | tr -d ' \t\r\n')" = "1" ] && return 0
+  done
   return 1
 }
 is_stopped() { [ "$(cat "$CMD" 2>/dev/null)" = "0 1" ]; }
@@ -270,7 +272,7 @@ thermal_w=-1
 last_tgt=-1
 last_thermal_log=-1
 
-log "daemon start (pid $$) v2.3 limit=$LIMIT hyst=$HYSTERESIS enabled=$ENABLED mode=$MODE restore_cur=$RESTORE_CUR poll=$POLL_SEC"
+log "daemon start (pid $$) v2.4 limit=$LIMIT hyst=$HYSTERESIS enabled=$ENABLED mode=$MODE restore_cur=$RESTORE_CUR poll=$POLL_SEC"
 
 while true; do
   read_conf
