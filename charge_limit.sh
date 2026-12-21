@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # ============================================================
-# 充电上限控制 · 充电功率/温度控制守护进程  v2.1  (MT6895 / REDMI K50)
+# 充电上限控制 · 充电功率/温度控制守护进程  v2.3  (MT6895 / REDMI K50)
 #
 # 两个执行器（均已在本机实测验证）：
 #   A. 充电开关: /proc/mtk_battery_cmd/current_cmd   "0 1"=停充(USB直供) "0 0"=恢复
@@ -14,6 +14,7 @@
 #   5) 满充校准：每 N 天自动充满一次 100% 后恢复上限
 #   6) 充电历史：每次插电自动记一次（每 10 秒采样温度/功率/电量，最多 60 次）
 #   7) 调试模式：DEBUG=1 时每拍写入 debug.log（2MB 上限，超出丢最旧一半）
+#   8) 主循环轮询间隔 POLL_SEC 可调（1-60 秒，默认 3，WebUI 可改，每轮重读即生效）
 # ============================================================
 
 MODDIR=${0%/*}
@@ -95,6 +96,8 @@ FULL_LAST=0
 FULL_ACTIVE=0
 # 调试模式 (1=每拍决策写入 debug.log)
 DEBUG=0
+# 守护进程轮询间隔（秒，1-60，默认 3）
+POLL_SEC=3
 EOF
 }
 
@@ -104,7 +107,7 @@ read_conf() {
   ENABLED=1; LIMIT=80; HYSTERESIS=3; MODE=custom
   CUSTOM_POWER=100; CUSTOM_TIGHTEN=43; CUSTOM_RELAX=41; CUSTOM_SPAN10=20; CUSTOM_MIN_POWER=3
   NIGHT_ENABLED=0; NIGHT_START=23:00; NIGHT_END=07:00; NIGHT_MODE=conservative
-  FULL_ENABLED=1; FULL_INTERVAL_DAYS=30; FULL_LAST=0; FULL_ACTIVE=0; DEBUG=0
+  FULL_ENABLED=1; FULL_INTERVAL_DAYS=30; FULL_LAST=0; FULL_ACTIVE=0; DEBUG=0; POLL_SEC=3
   if [ -f "$CONF" ]; then
     while IFS='=' read -r k v; do
       v=${v%%#*}
@@ -128,6 +131,7 @@ read_conf() {
         FULL_LAST) FULL_LAST="$v" ;;
         FULL_ACTIVE) FULL_ACTIVE="$v" ;;
         DEBUG) DEBUG="$v" ;;
+        POLL_SEC) POLL_SEC="$v" ;;
       esac
     done < "$CONF"
   fi
@@ -155,6 +159,8 @@ read_conf() {
   is_uint "$FULL_LAST" || FULL_LAST=0
   case "$FULL_ACTIVE" in 0|1) ;; *) FULL_ACTIVE=0 ;; esac
   case "$DEBUG" in 0|1) ;; *) DEBUG=0 ;; esac
+  is_uint "$POLL_SEC" || POLL_SEC=3
+  [ "$POLL_SEC" -lt 1 ] && POLL_SEC=1; [ "$POLL_SEC" -gt 60 ] && POLL_SEC=60
 }
 
 set_conf() { # key value
@@ -264,7 +270,7 @@ thermal_w=-1
 last_tgt=-1
 last_thermal_log=-1
 
-log "daemon start (pid $$) v2.1 limit=$LIMIT hyst=$HYSTERESIS enabled=$ENABLED mode=$MODE restore_cur=$RESTORE_CUR"
+log "daemon start (pid $$) v2.3 limit=$LIMIT hyst=$HYSTERESIS enabled=$ENABLED mode=$MODE restore_cur=$RESTORE_CUR poll=$POLL_SEC"
 
 while true; do
   read_conf
@@ -504,5 +510,5 @@ while true; do
   fi
 
   echo "$stopped" > "$STATE" 2>/dev/null
-  sleep 3
+  sleep "$POLL_SEC"
 done
