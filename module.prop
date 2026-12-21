@@ -1,0 +1,6 @@
+id=charge_limit
+name=充电控制 (澎湃充控风格)
+version=v2.1
+versionCode=3
+author=Doubao
+description=天玑8100/MT6895 充电控制：0-100% 可调充电上限（停充后 USB 直供）、功率上限、温度闭环降速、保守/官方/极速/自定义四模式、夜间模式、满充校准；日志页含充电历史（会话记录/统计/温度-功率曲线）、最近事件、调试模式与诊断导出、清空记录。KernelSU WebUI 控制界面。配置存于 /data/adb/charge_limit/config.conf。
