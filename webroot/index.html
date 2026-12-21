@@ -521,6 +521,35 @@
         </div>
       </div>
 
+      <!-- 守护进程 -->
+      <div class="card">
+        <div class="head">
+          <div class="head__text">
+            <div class="t-h2">守护进程</div>
+            <div class="t-foot1 sub2">守护进程按固定间隔检查电量、温度并做出充电决策</div>
+          </div>
+        </div>
+        <div class="field" style="margin-top:10px">
+          <div class="field__head">
+            <div class="field__text">
+              <div class="t-h2" style="font-size:15px">轮询间隔</div>
+              <div class="t-foot1 sub2">调小响应更快、略耗电；调大更省电、反应变慢。保存后下一轮即生效，无需重启</div>
+            </div>
+            <div class="field__val" id="vPoll">--</div>
+          </div>
+          <div class="rngwrap"><input type="range" class="rng" id="sPoll" min="1" max="60" step="1" value="3"></div>
+          <div class="scale"><span class="t-foot2 sub2">1 秒</span><span class="t-foot2 sub2">15 秒</span><span class="t-foot2 sub2">30 秒</span><span class="t-foot2 sub2">60 秒</span></div>
+          <div class="chips" id="chipsPoll">
+            <button class="pick" data-v="1" type="button">1 秒</button>
+            <button class="pick" data-v="3" type="button">3 秒</button>
+            <button class="pick" data-v="5" type="button">5 秒</button>
+            <button class="pick" data-v="10" type="button">10 秒</button>
+            <button class="pick" data-v="30" type="button">30 秒</button>
+            <button class="pick" data-v="60" type="button">60 秒</button>
+          </div>
+        </div>
+      </div>
+
     </div>
 
     <!-- ============ 日志页 ============ -->
@@ -534,7 +563,7 @@
     <div class="page" id="page-more">
       <div class="card">
         <div class="head" style="margin-bottom:8px"><div class="head__text"><div class="t-h2">设备与模块</div></div></div>
-        <div class="krow"><span class="k">模块</span><span class="v">充电上限控制 charge_limit v2.1</span></div>
+        <div class="krow"><span class="k">模块</span><span class="v">充电上限控制 charge_limit v2.3</span></div>
         <div class="krow"><span class="k">设备</span><span class="v">REDMI K50 (22041211AC)</span></div>
         <div class="krow"><span class="k">平台</span><span class="v">天玑 8100 · MT6895 · Android 17</span></div>
         <div class="krow"><span class="k">停充节点</span><span class="v">/proc/mtk_battery_cmd/current_cmd</span></div>
@@ -910,6 +939,14 @@
     }
     el("btnFullNow").style.display = fa ? "none" : "";
     el("btnFullCancel").style.display = fa ? "" : "none";
+
+    // 守护进程
+    var poll = Math.min(60, Math.max(1, num(d.POLL_SEC, 3)));
+    setRange(el("sPoll"), poll);
+    el("vPoll").innerHTML = poll + "<small>秒</small>";
+    Array.prototype.forEach.call(el("chipsPoll").children, function(b){
+      b.classList.toggle("pick--on", num(b.getAttribute("data-v"), -1) === poll);
+    });
   }
 
   function esc(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;"); }
@@ -1013,7 +1050,8 @@
     CUSTOM_POWER:"功率上限", CUSTOM_TIGHTEN:"开始降速温度", CUSTOM_RELAX:"恢复满速温度",
     CUSTOM_SPAN10:"降速温区", CUSTOM_MIN_POWER:"最低功率",
     NIGHT_ENABLED:"夜间模式", NIGHT_START:"夜间开始时间", NIGHT_END:"夜间结束时间", NIGHT_MODE:"夜间档位",
-    FULL_ENABLED:"满充校准", FULL_INTERVAL_DAYS:"满充间隔", FULL_NOW:"立即满充", FULL_CANCEL:"取消满充", FULL_RESET_TIMER:"满充计时"
+    FULL_ENABLED:"满充校准", FULL_INTERVAL_DAYS:"满充间隔", FULL_NOW:"立即满充", FULL_CANCEL:"取消满充", FULL_RESET_TIMER:"满充计时",
+    POLL_SEC:"轮询间隔"
   };
   function confValText(key, val){
     var v = String(val == null ? "" : val), nv = parseInt(v, 10);
@@ -1027,6 +1065,7 @@
       case "CUSTOM_TIGHTEN": case "CUSTOM_RELAX": return nv + "℃";
       case "CUSTOM_SPAN10": return (nv / 10).toFixed(1) + "℃";
       case "FULL_INTERVAL_DAYS": return nv + " 天";
+      case "POLL_SEC": return nv + " 秒";
       default: return v;
     }
   }
@@ -1530,6 +1569,8 @@
     function(v){ el("vHyst").innerHTML = v + "<small>%</small>"; });
   bindRange(el("sFullDays"), function(v){ setKey("FULL_INTERVAL_DAYS", v, "满充间隔：" + v + " 天"); },
     function(v){ el("vFullDays").innerHTML = v + "<small>天</small>"; });
+  bindRange(el("sPoll"), function(v){ setKey("POLL_SEC", v, "轮询间隔：" + v + " 秒"); },
+    function(v){ el("vPoll").innerHTML = v + "<small>秒</small>"; });
 
   // 快捷 chips
   el("chipsPower").addEventListener("click", function(ev){
@@ -1551,6 +1592,11 @@
     var b = ev.target.closest("button"); if (!b || b.disabled) return;
     var v = b.getAttribute("data-v");
     setKey("NIGHT_MODE", v, "夜间使用「" + (MODE_LABEL[v] || v) + "」");
+  });
+  el("chipsPoll").addEventListener("click", function(ev){
+    var b = ev.target.closest("button"); if (!b || b.disabled) return;
+    var v = num(b.getAttribute("data-v"), 3);
+    setKey("POLL_SEC", v, "轮询间隔：" + v + " 秒");
   });
 
   // 开关
