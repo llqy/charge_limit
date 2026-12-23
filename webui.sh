@@ -36,13 +36,13 @@ load_conf() {
   ENABLED=1; LIMIT=80; HYSTERESIS=3; MODE=custom
   CUSTOM_POWER=100; CUSTOM_TIGHTEN=43; CUSTOM_RELAX=41; CUSTOM_SPAN10=20; CUSTOM_MIN_POWER=3
   NIGHT_ENABLED=0; NIGHT_START=23:00; NIGHT_END=07:00; NIGHT_MODE=conservative
-  FULL_ENABLED=1; FULL_INTERVAL_DAYS=30; FULL_LAST=0; FULL_ACTIVE=0; DEBUG=0; POLL_SEC=3
+  FULL_ENABLED=1; FULL_INTERVAL_DAYS=30; FULL_LAST=0; FULL_ACTIVE=0; DEBUG=0; POLL_SEC=3; STOP_METHOD=auto
   if [ -f "$CONF" ]; then
     while IFS='=' read -r k v; do
       v=${v%%#*}
       v=$(echo "$v" | tr -d ' \t\r')
       case "$k" in
-        ENABLED|LIMIT|HYSTERESIS|MODE|CUSTOM_POWER|CUSTOM_TIGHTEN|CUSTOM_RELAX|CUSTOM_SPAN10|CUSTOM_MIN_POWER|NIGHT_ENABLED|NIGHT_START|NIGHT_END|NIGHT_MODE|FULL_ENABLED|FULL_INTERVAL_DAYS|FULL_LAST|FULL_ACTIVE|DEBUG|POLL_SEC)
+        ENABLED|LIMIT|HYSTERESIS|MODE|CUSTOM_POWER|CUSTOM_TIGHTEN|CUSTOM_RELAX|CUSTOM_SPAN10|CUSTOM_MIN_POWER|NIGHT_ENABLED|NIGHT_START|NIGHT_END|NIGHT_MODE|FULL_ENABLED|FULL_INTERVAL_DAYS|FULL_LAST|FULL_ACTIVE|DEBUG|POLL_SEC|STOP_METHOD)
           eval "$k=\$v" ;;
       esac
     done < "$CONF"
@@ -65,6 +65,7 @@ load_conf() {
   case "$DEBUG" in 0|1) ;; *) DEBUG=0 ;; esac
   is_uint "$POLL_SEC" || POLL_SEC=3
   [ "$POLL_SEC" -lt 1 ] && POLL_SEC=1; [ "$POLL_SEC" -gt 60 ] && POLL_SEC=60
+  case "$STOP_METHOD" in auto|cmd|suspend|both) ;; *) STOP_METHOD=auto ;; esac
   return 0
 }
 
@@ -90,6 +91,7 @@ save_conf() {
     echo "FULL_ACTIVE=$FULL_ACTIVE"
     echo "DEBUG=$DEBUG"
     echo "POLL_SEC=$POLL_SEC"
+    echo "STOP_METHOD=$STOP_METHOD"
   } > "$CONF.tmp" && mv -f "$CONF.tmp" "$CONF"
   touch "$DATADIR/recheck" 2>/dev/null
 }
@@ -116,12 +118,16 @@ case "$1" in
     NODECUR=$(cat "$CCC" 2>/dev/null | tr -d ' \r\n')
     CMDV=$(cat "$CMD" 2>/dev/null | tr -d '\r\n')
     PLUG=0
-    # 仅看 online（usb/ac/wireless），不看 usb/present —— 本机实测拔线后 usb/present 仍为 1
+    # 仅看 online（usb/ac/wireless）；input_suspend=1 时 online 会变 0，用 VBUS 电压兜底
     for _p in usb ac wireless; do
       [ "$(cat "/sys/class/power_supply/$_p/online" 2>/dev/null | tr -d ' \r\n')" = "1" ] && PLUG=1
     done
+    [ "$PLUG" = "0" ] && [ "$(cat /sys/class/power_supply/usb/voltage_now 2>/dev/null | tr -d ' \r\n-')" -ge 3500 ] 2>/dev/null && PLUG=1
+    SUSP=$(cat "$BAT/input_suspend" 2>/dev/null | tr -d ' \r\n')
+    case "$SUSP" in 0|1) ;; *) SUSP=0 ;; esac
     STOPPED=0
     [ "$CMDV" = "0 1" ] && STOPPED=1
+    [ "$SUSP" = "1" ] && STOPPED=1
     DAEMON=0
     pid=$(cat "$PIDFILE" 2>/dev/null)
     if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then
@@ -159,7 +165,7 @@ case "$1" in
     if [ -f "$DEBUGLOG" ]; then DEBUG_BYTES=$(wc -c < "$DEBUGLOG" 2>/dev/null | tr -d ' '); fi
     is_uint "$DEBUG_BYTES" || DEBUG_BYTES=0
 
-    echo "ENABLED=$ENABLED;LIMIT=$LIMIT;HYSTERESIS=$HYSTERESIS;MODE=$MODE;EFFMODE=$EFFMODE;CAP=$CAP;STATUS=$STS;PLUGGED=$PLUG;STOPPED=$STOPPED;DAEMON=$DAEMON;CUR=$CUR;TEMP=$TEMP;VOLT=$VOLT;POWER10=$POWER10;NODECUR=$NODECUR;CUSTOM_POWER=$CUSTOM_POWER;CUSTOM_TIGHTEN=$CUSTOM_TIGHTEN;CUSTOM_RELAX=$CUSTOM_RELAX;CUSTOM_SPAN10=$CUSTOM_SPAN10;CUSTOM_MIN_POWER=$CUSTOM_MIN_POWER;NIGHT_ENABLED=$NIGHT_ENABLED;NIGHT_START=$NIGHT_START;NIGHT_END=$NIGHT_END;NIGHT_MODE=$NIGHT_MODE;FULL_ENABLED=$FULL_ENABLED;FULL_INTERVAL_DAYS=$FULL_INTERVAL_DAYS;FULL_ACTIVE=$FULL_ACTIVE;FULL_DAYS_LEFT=$FULL_DAYS_LEFT;DEBUG=$DEBUG;DEBUG_BYTES=$DEBUG_BYTES;DEBUG_MAX=$DEBUG_MAX;SESS_COUNT=$SESS_COUNT;SESS_ENERGY=$SESS_ENERGY;SESS_PEAK=$SESS_PEAK;SAMPLE_S=$SAMPLE_S;KEEP=$MAX_SESS;POLL_SEC=$POLL_SEC"
+    echo "ENABLED=$ENABLED;LIMIT=$LIMIT;HYSTERESIS=$HYSTERESIS;MODE=$MODE;EFFMODE=$EFFMODE;CAP=$CAP;STATUS=$STS;PLUGGED=$PLUG;STOPPED=$STOPPED;DAEMON=$DAEMON;CUR=$CUR;TEMP=$TEMP;VOLT=$VOLT;POWER10=$POWER10;NODECUR=$NODECUR;CUSTOM_POWER=$CUSTOM_POWER;CUSTOM_TIGHTEN=$CUSTOM_TIGHTEN;CUSTOM_RELAX=$CUSTOM_RELAX;CUSTOM_SPAN10=$CUSTOM_SPAN10;CUSTOM_MIN_POWER=$CUSTOM_MIN_POWER;NIGHT_ENABLED=$NIGHT_ENABLED;NIGHT_START=$NIGHT_START;NIGHT_END=$NIGHT_END;NIGHT_MODE=$NIGHT_MODE;FULL_ENABLED=$FULL_ENABLED;FULL_INTERVAL_DAYS=$FULL_INTERVAL_DAYS;FULL_ACTIVE=$FULL_ACTIVE;FULL_DAYS_LEFT=$FULL_DAYS_LEFT;DEBUG=$DEBUG;DEBUG_BYTES=$DEBUG_BYTES;DEBUG_MAX=$DEBUG_MAX;SESS_COUNT=$SESS_COUNT;SESS_ENERGY=$SESS_ENERGY;SESS_PEAK=$SESS_PEAK;SAMPLE_S=$SAMPLE_S;KEEP=$MAX_SESS;POLL_SEC=$POLL_SEC;STOP_METHOD=$STOP_METHOD;SUSPENDED=$SUSP"
     ;;
 
   set)
@@ -227,6 +233,8 @@ case "$1" in
         is_uint "$val" || { echo "ERR: 轮询间隔必须是 1-60 的整数（秒）"; exit 1; }
         [ "$val" -lt 1 ] && val=1; [ "$val" -gt 60 ] && val=60
         POLL_SEC="$val" ;;
+      STOP_METHOD)
+        case "$val" in auto|cmd|suspend|both) STOP_METHOD="$val" ;; *) echo "ERR: 未知停充方式 $val"; exit 1 ;; esac ;;
       DEBUG)
         [ "$val" = "1" ] && DEBUG=1 || DEBUG=0; val="$DEBUG" ;;
       *)
