@@ -548,6 +548,21 @@
             <button class="pick" data-v="60" type="button">60 秒</button>
           </div>
         </div>
+        <div class="field">
+          <div class="field__head">
+            <div class="field__text">
+              <div class="t-h2" style="font-size:15px">停充方式</div>
+              <div class="t-foot1 sub2">自动：先旁路式停充（充电器供电、电池不动）；若检测到还在充电会自动改为硬切输入。硬切时手机会用电池供电，电量会缓慢下降，属正常</div>
+            </div>
+            <div class="field__val" id="vStopMethod">--</div>
+          </div>
+          <div class="chips" id="chipsStopMethod">
+            <button class="pick" data-v="auto" type="button">自动（推荐）</button>
+            <button class="pick" data-v="cmd" type="button">旁路式</button>
+            <button class="pick" data-v="suspend" type="button">硬切输入</button>
+            <button class="pick" data-v="both" type="button">两者都用</button>
+          </div>
+        </div>
       </div>
 
     </div>
@@ -563,10 +578,11 @@
     <div class="page" id="page-more">
       <div class="card">
         <div class="head" style="margin-bottom:8px"><div class="head__text"><div class="t-h2">设备与模块</div></div></div>
-        <div class="krow"><span class="k">模块</span><span class="v">充电上限控制 charge_limit v2.4</span></div>
+        <div class="krow"><span class="k">模块</span><span class="v">充电上限控制 charge_limit v2.5</span></div>
         <div class="krow"><span class="k">设备</span><span class="v">REDMI K50 (22041211AC)</span></div>
         <div class="krow"><span class="k">平台</span><span class="v">天玑 8100 · MT6895 · Android 17</span></div>
-        <div class="krow"><span class="k">停充节点</span><span class="v">/proc/mtk_battery_cmd/current_cmd</span></div>
+        <div class="krow"><span class="k">停充节点</span><span class="v">/proc/mtk_battery_cmd/current_cmd（旁路式）</span></div>
+        <div class="krow"><span class="k">硬切节点</span><span class="v">/sys/class/power_supply/battery/input_suspend</span></div>
         <div class="krow"><span class="k">限流节点</span><span class="v">/sys/class/power_supply/battery/constant_charge_current</span></div>
         <div class="krow"><span class="k">配置</span><span class="v">/data/adb/charge_limit/config.conf</span></div>
         <div class="krow"><span class="k">充电历史</span><span class="v">/data/adb/charge_limit/sessions.tsv（最多 60 次）</span></div>
@@ -946,6 +962,14 @@
     el("vPoll").innerHTML = poll + "<small>秒</small>";
     Array.prototype.forEach.call(el("chipsPoll").children, function(b){
       b.classList.toggle("pick--on", num(b.getAttribute("data-v"), -1) === poll);
+    });
+
+    // 停充方式
+    var sm = d.STOP_METHOD || "auto";
+    var SM_LABEL = { auto:"自动", cmd:"旁路式", suspend:"硬切输入", both:"两者都用" };
+    el("vStopMethod").textContent = SM_LABEL[sm] || sm;
+    Array.prototype.forEach.call(el("chipsStopMethod").children, function(b){
+      b.classList.toggle("pick--on", b.getAttribute("data-v") === sm);
     });
   }
 
@@ -1597,6 +1621,12 @@
     var b = ev.target.closest("button"); if (!b || b.disabled) return;
     var v = num(b.getAttribute("data-v"), 3);
     setKey("POLL_SEC", v, "轮询间隔：" + v + " 秒");
+  });
+  el("chipsStopMethod").addEventListener("click", function(ev){
+    var b = ev.target.closest("button"); if (!b || b.disabled) return;
+    var v = b.getAttribute("data-v");
+    var L = { auto:"自动（先旁路，无效再硬切）", cmd:"仅旁路式停充", suspend:"仅硬切输入", both:"旁路 + 硬切都用" };
+    setKey("STOP_METHOD", v, "停充方式：" + (L[v] || v));
   });
 
   // 开关
