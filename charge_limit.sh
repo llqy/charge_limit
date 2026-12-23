@@ -1,10 +1,21 @@
 #!/system/bin/sh
 # ============================================================
-# 充电上限控制 · 充电功率/温度控制守护进程  v2.4  (MT6895 / REDMI K50)
+# 充电上限控制 · 充电功率/温度控制守护进程  v2.5  (MT6895 / REDMI K50)
 #
-# 两个执行器（均已在本机实测验证）：
-#   A. 充电开关: /proc/mtk_battery_cmd/current_cmd   "0 1"=停充(USB直供) "0 0"=恢复
+# 执行器（均已在本机实测验证）：
+#   A. 充电开关(旁路式): /proc/mtk_battery_cmd/current_cmd   "0 1"=停充(保留旁路) "0 0"=恢复
 #   B. 电流上限: /sys/class/power_supply/battery/constant_charge_current (µA)
+#   C. 硬切输入: /sys/class/power_supply/battery/input_suspend   1=真正切断充电输入
+#
+# v2.5 修复（针对"到上限仍在充电/停止状态被清掉"）：
+#   1) 停充方式 STOP_METHOD=auto|cmd|suspend|both。auto 先走旁路式 cmd，若检测到
+#      电池仍在充电(大电流)或电量反涨 2% 以上，自动升级为 input_suspend=1 硬切并写日志。
+#      （原 v2.4 只有 cmd，在低电量快充/充电泵工作段会被系统绕过，实测 60%→100%）
+#   2) 拔线判定加双条件 + 去抖：usb/ac/wireless online 全 0 时再看 VBUS 电压，
+#      并要求连续 3 拍都判定为离开才记一条日志；不再无条件写 "0 0" 清停止状态。
+#      （原 v2.4 一抖动就 unplugged -> clear stop state，形成 停-清-充-停 抖动）
+#   3) input_suspend=1 会让 usb/online 变 0，is_plugged 用 VBUS 电压兜底，
+#      避免"自己挂起输入后被误判成拔线"。
 #
 # 功能：
 #   1) 充电上限 0-100%（+迟滞，到上限停充，回落恢复）
@@ -33,6 +44,7 @@ CMD=/proc/mtk_battery_cmd/current_cmd
 BAT=/sys/class/power_supply/battery
 USB=/sys/class/power_supply/usb
 CCC="$BAT/constant_charge_current"
+SUSP="$BAT/input_suspend"
 MAX_CUR=22000000
 MIN_CUR=700000
 SESSDIR="$DATADIR/sessions"
@@ -98,6 +110,8 @@ FULL_ACTIVE=0
 DEBUG=0
 # 守护进程轮询间隔（秒，1-60，默认 3）
 POLL_SEC=3
+# 停充方式: auto=先旁路式停充，无效自动硬切输入(推荐) / cmd=仅旁路式 / suspend=仅硬切输入 / both=两者都用
+STOP_METHOD=auto
 EOF
 }
 
@@ -107,7 +121,7 @@ read_conf() {
   ENABLED=1; LIMIT=80; HYSTERESIS=3; MODE=custom
   CUSTOM_POWER=100; CUSTOM_TIGHTEN=43; CUSTOM_RELAX=41; CUSTOM_SPAN10=20; CUSTOM_MIN_POWER=3
   NIGHT_ENABLED=0; NIGHT_START=23:00; NIGHT_END=07:00; NIGHT_MODE=conservative
-  FULL_ENABLED=1; FULL_INTERVAL_DAYS=30; FULL_LAST=0; FULL_ACTIVE=0; DEBUG=0; POLL_SEC=3
+  FULL_ENABLED=1; FULL_INTERVAL_DAYS=30; FULL_LAST=0; FULL_ACTIVE=0; DEBUG=0; POLL_SEC=3; STOP_METHOD=auto
   if [ -f "$CONF" ]; then
     while IFS='=' read -r k v; do
       v=${v%%#*}
@@ -132,6 +146,7 @@ read_conf() {
         FULL_ACTIVE) FULL_ACTIVE="$v" ;;
         DEBUG) DEBUG="$v" ;;
         POLL_SEC) POLL_SEC="$v" ;;
+        STOP_METHOD) STOP_METHOD="$v" ;;
       esac
     done < "$CONF"
   fi
@@ -161,6 +176,11 @@ read_conf() {
   case "$DEBUG" in 0|1) ;; *) DEBUG=0 ;; esac
   is_uint "$POLL_SEC" || POLL_SEC=3
   [ "$POLL_SEC" -lt 1 ] && POLL_SEC=1; [ "$POLL_SEC" -gt 60 ] && POLL_SEC=60
+  case "$STOP_METHOD" in auto|cmd|suspend|both) ;; *) STOP_METHOD=auto ;; esac
+  # 老配置迁移：首次运行时把 STOP_METHOD 写进 config，方便 WebUI 显示与修改
+  if [ -f "$CONF" ] && ! grep -q "^STOP_METHOD=" "$CONF" 2>/dev/null; then
+    echo "STOP_METHOD=$STOP_METHOD" >> "$CONF" 2>/dev/null
+  fi
 }
 
 set_conf() { # key value
@@ -183,16 +203,48 @@ read_volt() {
   v=$(cat "$BAT/voltage_now" 2>/dev/null | tr -d ' \t\r\n')
   case "$v" in ''|*[!0-9]*) echo -1 ;; *) echo "$v" ;; esac
 }
+read_vbus() {  # USB VBUS 电压（本机单位 10mV：4600=4.6V），-1 未知
+  v=$(cat "$USB/voltage_now" 2>/dev/null | tr -d ' \t\r\n-')
+  case "$v" in ''|*[!0-9]*) echo -1 ;; *) echo "$v" ;; esac
+}
 is_plugged() {
-  # 仅看 online（usb/ac/wireless），不看 usb/present —— 本机实测拔线后 usb/present 仍为 1
+  # 1) 先看 online（usb/ac/wireless）
   for _p in usb ac wireless; do
     [ "$(cat "/sys/class/power_supply/$_p/online" 2>/dev/null | tr -d ' \t\r\n')" = "1" ] && return 0
   done
+  # 2) 兜底：input_suspend=1 会把 usb/online 打成 0，但充电器仍接着 → VBUS 有电压(>=3.5V)
+  #    真正拔线时 VBUS 归零，所以用电压区分"自己挂起"和"真的拔了"
+  v=$(read_vbus)
+  [ "$v" -ge 3500 ] && return 0
   return 1
 }
 is_stopped() { [ "$(cat "$CMD" 2>/dev/null)" = "0 1" ]; }
-write_stop() { echo "0 1" > "$CMD" 2>/dev/null; sleep 1; is_stopped; }
-write_start() { echo "0 0" > "$CMD" 2>/dev/null; sleep 1; [ "$(cat "$CMD" 2>/dev/null)" = "0 0" ]; }
+is_suspended() { [ "$(cat "$SUSP" 2>/dev/null | tr -d ' \t\r\n')" = "1" ]; }
+charge_current() {  # 带符号电池电流：负=正在充电，正=放电/静止
+  c=$(cat "$BAT/current_now" 2>/dev/null | tr -d ' \t\r\n')
+  case "$c" in ''|*[!0-9-]*) echo 0 ;; *) echo "$c" ;; esac
+}
+write_stop() {  # 按 STOP_METHOD 停充；auto 先旁路，无效由 escalate 升级
+  _m=${STOP_METHOD:-auto}
+  _ok=0
+  case "$_m" in
+    suspend) ;;
+    *) echo "0 1" > "$CMD" 2>/dev/null; sleep 1; is_stopped && _ok=1 ;;
+  esac
+  case "$_m" in
+    suspend|both)
+      echo 1 > "$SUSP" 2>/dev/null; sleep 1
+      if is_suspended; then SUSPENDED=1; _ok=1; fi ;;
+  esac
+  [ "$_ok" = "1" ]
+}
+write_start() {
+  echo "0 0" > "$CMD" 2>/dev/null
+  [ -e "$SUSP" ] && echo 0 > "$SUSP" 2>/dev/null
+  sleep 1
+  SUSPENDED=0; VERIFY_MISS=0
+  [ "$(cat "$CMD" 2>/dev/null)" = "0 0" ] && ! is_suspended
+}
 write_cur() { echo "$1" > "$CCC" 2>/dev/null; }
 
 read_cur() {  # 电池电流绝对值 µA
@@ -266,13 +318,19 @@ case "$node0" in ''|*[!0-9]*) ;; *) [ "$node0" -lt "$RESTORE_CUR" ] && my_cur=1 
 
 stopped=0
 is_stopped && stopped=1
+SUSPENDED=0
+is_suspended && SUSPENDED=1
+UNPLUG_MISS=0
+VERIFY_MISS=0
+STOP_CAP=-1
+PLUG_PREV=1
 
 effmode=""
 thermal_w=-1
 last_tgt=-1
 last_thermal_log=-1
 
-log "daemon start (pid $$) v2.4 limit=$LIMIT hyst=$HYSTERESIS enabled=$ENABLED mode=$MODE restore_cur=$RESTORE_CUR poll=$POLL_SEC"
+log "daemon start (pid $$) v2.5 limit=$LIMIT hyst=$HYSTERESIS enabled=$ENABLED mode=$MODE restore_cur=$RESTORE_CUR poll=$POLL_SEC stopmethod=$STOP_METHOD stopped=$stopped suspended=$SUSPENDED"
 
 while true; do
   read_conf
@@ -281,6 +339,8 @@ while true; do
   temp_d=$(read_temp)
   volt=$(read_volt)
   plugged=0; is_plugged && plugged=1
+  REPLUG=0
+  if [ "$plugged" = "1" ] && [ "$PLUG_PREV" = "0" ]; then REPLUG=1; UNPLUG_MISS=0; fi
   aw=-1; tgt=-1
 
   # ---------- 充电历史记录（每次插电自动记一次，每 SAMPLE_S 秒采一个点） ----------
@@ -373,10 +433,15 @@ while true; do
       stopped=0
     fi
   elif [ "$plugged" != "1" ]; then
-    if [ "$stopped" = "1" ] || is_stopped; then
-      echo "0 0" > "$CMD" 2>/dev/null
-      log "unplugged -> clear stop state"
-      stopped=0
+    # v2.5：不再无条件清停止状态。线上信号抖动（含自己挂起输入、快充握手）会让
+    # usb/online 短暂为 0，旧逻辑立刻写 "0 0" 放充，形成 停-清-充-停 抖动并漏充。
+    if [ "$stopped" = "1" ] || is_stopped || [ "$SUSPENDED" = "1" ]; then
+      UNPLUG_MISS=$((UNPLUG_MISS + 1))
+      if [ "$UNPLUG_MISS" = "3" ]; then
+        log "plug signal lost x3 (cap=${cap}%, stop=$stopped susp=$SUSPENDED) -> keep STOP state, no auto-resume"
+      fi
+    else
+      UNPLUG_MISS=0
     fi
   elif [ "$FULL_ACTIVE" = "1" ]; then
     if [ "$stopped" = "1" ] || is_stopped; then
@@ -393,7 +458,9 @@ while true; do
       if [ "$cap" -ge "$LIMIT" ]; then
         if write_stop; then
           stopped=1
-          log "cap=${cap}% >= limit=${LIMIT}% -> STOP charging (USB power path)"
+          STOP_CAP=$cap
+          VERIFY_MISS=0
+          log "cap=${cap}% >= limit=${LIMIT}% -> STOP charging (method=$STOP_METHOD susp=$SUSPENDED)"
         fi
       fi
     else
@@ -408,13 +475,61 @@ while true; do
         fi
       fi
       if [ "$stopped" = "1" ]; then
-        if [ "$cap" -le "$low" ]; then
+        if [ "$REPLUG" = "1" ] && [ "$cap" -lt "$LIMIT" ]; then
+          if write_start; then
+            stopped=0
+            log "replugged at cap=${cap}% < limit=${LIMIT}% -> RESUME charging"
+          fi
+        elif [ "$cap" -le "$low" ]; then
           if write_start; then
             stopped=0
             log "cap=${cap}% <= resume=${low}% -> RESUME charging"
           fi
-        elif ! is_stopped; then
-          if write_stop; then log "re-assert STOP (current_cmd was reset by system)"; fi
+        fi
+      fi
+      if [ "$stopped" = "1" ]; then
+        # ---- v2.5 停充有效性校验 + 自动升级 ----
+        raw=$(charge_current)
+        # 方式从硬切切回 cmd：主动释放 input_suspend，回到旁路式
+        if [ "$SUSPENDED" = "1" ] && [ "$STOP_METHOD" = "cmd" ]; then
+          echo 0 > "$SUSP" 2>/dev/null; sleep 1
+          SUSPENDED=0; VERIFY_MISS=0
+          write_stop >/dev/null 2>&1
+          log "stop method -> cmd: release input_suspend, back to bypass (cap=${cap}%)"
+          raw=$(charge_current)
+        fi
+        # 方式要求硬切但当前只在旁路：补上硬切
+        if [ "$SUSPENDED" = "0" ] && { [ "$STOP_METHOD" = "suspend" ] || [ "$STOP_METHOD" = "both" ]; }; then
+          echo 1 > "$SUSP" 2>/dev/null; sleep 1
+          if is_suspended; then
+            SUSPENDED=1
+            log "apply input_suspend=1 (method=$STOP_METHOD) cap=${cap}%"
+          fi
+          raw=$(charge_current)
+        fi
+        if [ "$SUSPENDED" = "1" ]; then
+          # 已硬切输入：若被系统解除则重申
+          if ! is_suspended; then
+            echo 1 > "$SUSP" 2>/dev/null
+            SUSPENDED=1
+            log "re-assert input_suspend=1 (was cleared by system) cap=${cap}%"
+          fi
+        else
+          [ "$raw" -lt -200000 ] && VERIFY_MISS=$((VERIFY_MISS + 1)) || VERIFY_MISS=0
+          rose=0
+          [ "$STOP_CAP" -ge 0 ] && [ $((cap - STOP_CAP)) -ge 2 ] && rose=1
+          if [ "$VERIFY_MISS" -ge 2 ] || [ "$rose" = "1" ]; then
+            echo 1 > "$SUSP" 2>/dev/null; sleep 1
+            if is_suspended; then
+              SUSPENDED=1
+              log "STOP ineffective (cur=${raw}uA cap=${cap}% stop_at=${STOP_CAP}% rose=$rose) -> escalate to input_suspend=1"
+            else
+              log "STOP ineffective (cur=${raw}uA cap=${cap}%) but input_suspend write failed"
+            fi
+            VERIFY_MISS=0; STOP_CAP=$cap
+          elif ! is_stopped; then
+            if write_stop; then log "re-assert STOP (current_cmd was reset by system) cap=${cap}%"; fi
+          fi
         fi
       fi
     fi
@@ -508,9 +623,10 @@ while true; do
   fi
 
   if [ "$DEBUG" = "1" ]; then
-    debug_log "tick cap=$cap temp=$temp_d volt=$volt plug=$plugged stop=$stopped mode=$effmode aw=$aw tgt=$tgt node=$(cat "$CCC" 2>/dev/null | tr -d ' \t\r\n') cur=$(read_cur)"
+    debug_log "tick cap=$cap temp=$temp_d volt=$volt plug=$plugged stop=$stopped susp=$SUSPENDED vmiss=$VERIFY_MISS stopcap=$STOP_CAP rawcur=$(charge_current) unplugmiss=$UNPLUG_MISS mode=$effmode aw=$aw tgt=$tgt node=$(cat "$CCC" 2>/dev/null | tr -d ' \t\r\n') cur=$(read_cur)"
   fi
 
   echo "$stopped" > "$STATE" 2>/dev/null
+  PLUG_PREV=$plugged
   sleep "$POLL_SEC"
 done
